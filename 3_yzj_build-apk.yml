@@ -1,0 +1,81 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 还原工程源码
+        run: |
+          shopt -s nullglob
+          files=(*.b64)
+          if [ ${#files[@]} -eq 0 ]; then echo "根目录没找到 .b64 源码包"; exit 1; fi
+          echo "根目录共有 ${#files[@]} 个 .b64 文件"
+          pick=""
+          if [ -f src.b64 ]; then
+            pick=src.b64
+            echo "  -> src.b64（约定包名，优先使用）"
+          elif [ ${#files[@]} -eq 1 ]; then
+            pick=${files[0]}
+          else
+            best_vc=-1
+            for x in "${files[@]}"; do
+              vc=$(base64 -d "$x" 2>/dev/null | tar xzOf - app/build.gradle 2>/dev/null | grep -oE 'versionCode[[:space:]=]+[0-9]+' | grep -oE '[0-9]+' | head -1)
+              if [ -z "$vc" ]; then vc=-1; fi
+              echo "  - $x  versionCode=$vc"
+              if [ "$vc" -gt "$best_vc" ]; then best_vc=$vc; pick=$x; fi
+            done
+            if [ -z "$pick" ]; then pick=${files[0]}; fi
+          fi
+          echo "使用源码包: $pick"
+          if [ ${#files[@]} -gt 1 ]; then
+            echo "以下旧包本次不使用，建议从仓库删除以免混淆："
+            for x in "${files[@]}"; do
+              if [ "$x" != "$pick" ]; then echo "  - $x"; fi
+            done
+          fi
+          echo "源码包大小: $(wc -c < "$pick") 字节"
+          base64 -d "$pick" > src.tar.gz
+          tar xzf src.tar.gz
+          test -f app/src/main/AndroidManifest.xml
+          echo "工程还原完成"
+
+      - name: 显示本次构建的版本号
+        run: |
+          echo "================ 本次构建版本 ================"
+          grep -n "versionName\|versionCode" app/build.gradle
+          echo "=============================================="
+
+      - name: 生成图标
+        run: python3 ci_icons.py
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 准备 Android SDK 许可
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          mkdir -p "$SDK/licenses"
+          echo "24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$SDK/licenses/android-sdk-license"
+          echo "84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK/licenses/android-sdk-preview-license"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.2'
+
+      - name: 编译 APK
+        run: gradle --no-daemon assembleDebug --stacktrace
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhaomu-checkin-debug
+          path: app/build/outputs/apk/debug/*.apk
